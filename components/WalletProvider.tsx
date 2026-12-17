@@ -11,7 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import * as freighterApi from "@stellar/freighter-api";
+import { loadFreighter } from "@/lib/freighter";
 
 interface WalletState {
   address: string | null;
@@ -36,6 +36,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     (async () => {
       try {
+        const freighterApi = await loadFreighter();
         const connected = await freighterApi.isConnected();
         if (connected.isConnected) {
           const { address } = await freighterApi.getAddress();
@@ -51,6 +52,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setConnecting(true);
     setError(null);
     try {
+      const freighterApi = await loadFreighter();
       const { address } = await freighterApi.requestAccess();
       if (!address) throw new Error("no address returned");
       setAddress(address);
@@ -77,6 +79,7 @@ export function useWallet() {
 // The raw Freighter signer, shaped for the stellar-sdk contract Client.
 export function freighterSigner(networkPassphrase: string, address: string | null) {
   return async (xdr: string) => {
+    const freighterApi = await loadFreighter();
     const result = await freighterApi.signTransaction(xdr, {
       networkPassphrase,
       address: address ?? undefined,
