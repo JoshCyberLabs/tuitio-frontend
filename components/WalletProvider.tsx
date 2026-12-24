@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { loadFreighter } from "@/lib/freighter";
+import { classifyWalletError, walletErrorMessage } from "@/lib/walletErrors";
 
 interface WalletState {
   address: string | null;
@@ -24,6 +25,9 @@ interface WalletState {
   /// Network passphrase Freighter reports, or null when disconnected or
   /// Freighter has not answered.
   network: string | null;
+  /// Whether Freighter is on a network other than the one this app expects,
+  /// or null when disconnected or Freighter has not answered.
+  wrongNetwork: boolean | null;
 }
 
 const WalletContext = createContext<WalletState>({
@@ -33,6 +37,7 @@ const WalletContext = createContext<WalletState>({
   connect: async () => {},
   disconnect: () => {},
   network: null,
+  wrongNetwork: null,
 });
 
 export function WalletProvider({ children }: { children: ReactNode }) {
@@ -40,15 +45,28 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [network, setNetwork] = useState<string | null>(null);
+  const [wrongNetwork, setWrongNetwork] = useState<boolean | null>(null);
 
+  // Read the network passphrase Freighter reports and derive both the raw
+  // passphrase and whether it differs from the one this app expects.
   const refreshNetwork = useCallback(async () => {
     try {
       const freighterApi = await loadFreighter();
       const details = await freighterApi.getNetworkDetails();
       // Failures arrive in an `error` field as often as they are thrown.
-      setNetwork(details.error ? null : details.networkPassphrase || null);
+      const passphrase = details.error ? null : details.networkPassphrase || null;
+      setNetwork(passphrase);
+      if (!passphrase) {
+        setWrongNetwork(null);
+        return;
+      }
+      const expectedPassphrase =
+        process.env.NEXT_PUBLIC_NETWORK_PASSPHRASE?.trim() ||
+        "Test SDF Network ; September 2015";
+      setWrongNetwork(passphrase !== expectedPassphrase);
     } catch {
       setNetwork(null);
+      setWrongNetwork(null);
     }
   }, []);
 
@@ -96,9 +114,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       setAddress(address);
       await refreshNetwork();
     } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Could not connect. Is Freighter installed?",
-      );
+      setError(walletErrorMessage(e, "Could not connect. Is Freighter installed?"));
     } finally {
       setConnecting(false);
     }
@@ -107,6 +123,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const disconnect = useCallback(() => {
     setAddress(null);
     setNetwork(null);
+    setWrongNetwork(null);
     setError(null);
   }, []);
 
@@ -119,6 +136,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         connect,
         disconnect,
         network: address ? network : null,
+        wrongNetwork: address ? wrongNetwork : null,
       }}
     >
       {children}
@@ -134,11 +152,26 @@ export function useWallet() {
 export function freighterSigner(networkPassphrase: string, address: string | null) {
   return async (xdr: string) => {
     const freighterApi = await loadFreighter();
-    const result = await freighterApi.signTransaction(xdr, {
-      networkPassphrase,
-      address: address ?? undefined,
-    });
-    if (result.error || !result.signedTxXdr) {
+    let result;
+    try {
+      result = await freighterApi.signTransaction(xdr, {
+        networkPassphrase,
+        address: address ?? undefined,
+      });
+    } catch (e) {
+      // A thrown failure (locked, rejected, …) gets an actionable message.
+      const info = classifyWalletError(e);
+      if (info.kind !== "unknown") throw new Error(info.message);
+      throw e instanceof Error ? e : new Error(info.message);
+    }
+    // A returned error field is classified too; an empty signature with no
+    // error is a malformed response, not a rejection.
+    if (result.error) {
+      throw new Error(
+        walletErrorMessage(result.error, "Freighter declined to sign the transaction"),
+      );
+    }
+    if (!result.signedTxXdr) {
       throw new Error("Freighter declined to sign the transaction");
     }
     return result;

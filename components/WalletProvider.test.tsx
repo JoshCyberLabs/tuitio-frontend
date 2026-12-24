@@ -85,7 +85,7 @@ describe("WalletProvider connect", () => {
     expect(result.current).toMatchObject({
       address: null,
       connecting: false,
-      error: "User declined",
+      error: "You rejected the signature request. No transaction was sent.",
     });
   });
 
@@ -94,7 +94,7 @@ describe("WalletProvider connect", () => {
     const { result } = renderWallet();
     await act(() => result.current.connect());
 
-    expect(result.current.error).toBe("no address returned");
+    expect(result.current.error).toBe("Could not connect. Is Freighter installed?");
   });
 });
 
